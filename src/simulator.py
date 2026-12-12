@@ -33,7 +33,7 @@ LEFTOVER_COST_USD = 0.5
 
 @dataclass
 class ProblemInstance:
-    """Biểu diễn đầy đủ một kịch bản bài toán điều chuyển 4 cửa hàng × 3 SKU."""
+    """Biểu diễn đầy đủ một kịch bản bài toán điều chuyển đa cửa hàng × đa SKU (mặc định 10 × 6)."""
 
     scenario_name: str
     stores: List[str]
@@ -47,9 +47,18 @@ class ProblemInstance:
     actual_demand_daily: Optional[np.ndarray] = None  # float, shape (S, K, 7) — chỉ dùng kiểm tra
     actual_demand_total: Optional[np.ndarray] = None  # float, shape (S, K) — chỉ dùng kiểm tra
     # Ma trận chi phí điều chuyển kích thước (S, S)
-    transfer_cost: np.ndarray = None  # float, shape (S, S)
+    transfer_cost: np.ndarray = None          # float, shape (S, S) — cước biến đổi USD/đv
+    fixed_transfer_cost: Optional[np.ndarray] = None  # float, shape (S, S) — phí mở chuyến cố định USD/chuyến
     shortage_penalty: float = SHORTAGE_PENALTY_USD
     leftover_cost: float = LEFTOVER_COST_USD
+
+    def __post_init__(self) -> None:
+        if self.fixed_transfer_cost is None:
+            self.fixed_transfer_cost = np.zeros((len(self.stores), len(self.stores)), dtype=float)
+
+    @property
+    def has_fixed_cost(self) -> bool:
+        return bool(self.fixed_transfer_cost is not None and np.any(self.fixed_transfer_cost > 0))
 
     @property
     def n_stores(self) -> int:
@@ -117,10 +126,14 @@ def load_problem_instance(data_dir: Path, scenario_name: str = "NORMAL") -> Prob
                 actual_demand_total[i, k] *= mult
 
     transfer_cost = np.zeros((S, S), dtype=float)
+    fixed_transfer_cost = np.zeros((S, S), dtype=float)
+    has_fixed_col = "fixed_cost_usd" in cost_df.columns
     for _, row in cost_df.iterrows():
         if row["from_store"] in s_idx and row["to_store"] in s_idx:
             i, j = s_idx[row["from_store"]], s_idx[row["to_store"]]
             transfer_cost[i, j] = float(row["unit_cost_usd"])
+            if has_fixed_col:
+                fixed_transfer_cost[i, j] = float(row["fixed_cost_usd"])
 
     return ProblemInstance(
         scenario_name=scenario_name,
@@ -134,6 +147,7 @@ def load_problem_instance(data_dir: Path, scenario_name: str = "NORMAL") -> Prob
         actual_demand_daily=actual_demand_daily,
         actual_demand_total=actual_demand_total,
         transfer_cost=transfer_cost,
+        fixed_transfer_cost=fixed_transfer_cost,
     )
 
 
@@ -228,8 +242,13 @@ def compute_objective_from_demand(
     x = np.asarray(transfers, dtype=int)
     inv_after = compute_post_transfer_inventory(instance.initial_inventory, x).astype(float)
 
-    # Chi phí điều chuyển: sum_{i,j,k} c[i,j] * x[i,j,k]
-    move_cost = float(np.sum(x.sum(axis=2) * instance.transfer_cost))
+    # Chi phí điều chuyển = Cước biến đổi + Phí mở chuyến cố định (NP-hard Fixed-Charge Multi-SKU)
+    route_qty = x.sum(axis=2)
+    active_mask = route_qty > 0
+    var_move_cost = float(np.sum(route_qty * instance.transfer_cost))
+    fixed_move_cost = float(np.sum(instance.fixed_transfer_cost[active_mask]))
+    move_cost = var_move_cost + fixed_move_cost
+    active_routes = int(np.sum(active_mask))
 
     shortage_mat = np.maximum(0.0, demand_total - inv_after)
     leftover_mat = np.maximum(0.0, inv_after - demand_total)
@@ -250,6 +269,9 @@ def compute_objective_from_demand(
     return {
         "total_cost": total_cost,
         "transfer_cost": move_cost,
+        "variable_transfer_cost": var_move_cost,
+        "fixed_transfer_cost": fixed_move_cost,
+        "active_routes": active_routes,
         "shortage_cost": shortage_cost,
         "holding_cost": holding_cost,
         "total_demand": total_demand,

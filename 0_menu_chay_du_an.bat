@@ -33,13 +33,14 @@ echo   [2] Bước 2: Kiểm thử logic thuật toán (src/verify_pipeline.py)
 echo   [3] Bước 3: Xử lý dữ liệu M5, vẽ EDA và tạo kịch bản (src/prepare_data.py)
 echo   [4] Bước 4: Chạy thực nghiệm 3 kịch bản x 4 thuật toán (src/run_experiments.py)
 echo   [5] Bước 5: Mở ứng dụng Demo Streamlit (app/app.py)
+echo   [6] Bước 6: Kiểm chứng Exact MILP & Phân tích độ nhạy (verify_optimality_milp + sensitivity_analysis)
 echo   ----------------------------------------------------------------------
-echo   [6] Chạy tự động liên hoàn: Bước 2 -^> Bước 3 -^> Bước 4 -^> Mở App
+echo   [7] Chạy tự động liên hoàn: Bước 2 -^> Bước 3 -^> Bước 4 -^> Bước 6 -^> Mở App
 echo   [0] Thoát
 echo.
 echo ========================================================================
 set "chon="
-set /p "chon=Nhập lựa chọn của bạn (0-6) rồi nhấn Enter: "
+set /p "chon=Nhập lựa chọn của bạn (0-7) rồi nhấn Enter: "
 if defined chon set "chon=%chon: =%"
 
 if "%chon%"=="1" goto RUN1
@@ -47,11 +48,12 @@ if "%chon%"=="2" goto RUN2
 if "%chon%"=="3" goto RUN3
 if "%chon%"=="4" goto RUN4
 if "%chon%"=="5" goto RUN5
-if "%chon%"=="6" goto RUNALL
+if "%chon%"=="6" goto RUN6
+if "%chon%"=="7" goto RUNALL
 if "%chon%"=="0" goto END
 
 echo.
-echo [Cảnh báo] Lựa chọn không hợp lệ. Vui lòng nhập số từ 0 đến 6.
+echo [Cảnh báo] Lựa chọn không hợp lệ. Vui lòng nhập số từ 0 đến 7.
 pause
 goto MENU
 
@@ -80,14 +82,38 @@ echo.
 call "%~dp05_mo_app_streamlit.bat"
 goto MENU
 
+:RUN6
+echo.
+echo ========================================================================
+echo   Bước 6: Đối chứng Exact MILP & Phân tích độ nhạy (p, h) + Siêu tham số
+echo ========================================================================
+echo.
+%PY_CMD% src/verify_optimality_milp.py
+if not %errorlevel%==0 (
+    echo [Lỗi] Đối chứng Exact MILP thất bại.
+    pause
+    goto MENU
+)
+echo.
+%PY_CMD% src/sensitivity_analysis.py
+if not %errorlevel%==0 (
+    echo [Lỗi] Phân tích độ nhạy thất bại.
+    pause
+    goto MENU
+)
+echo.
+echo [Hoàn tất] Kiểm chứng Exact MILP và Phân tích độ nhạy đạt 100%%.
+pause
+goto MENU
+
 :RUNALL
 echo.
 echo ========================================================================
-echo   Chạy tự động liên hoàn: Bước 2 -^> Bước 3 -^> Bước 4 -^> Bước 5
+echo   Chạy tự động liên hoàn: Bước 2 -^> Bước 3 -^> Bước 4 -^> Bước 6 -^> Bước 5
 echo ========================================================================
 
 echo.
-echo [1/4] Đang kiểm thử logic thuật toán...
+echo [1/5] Đang kiểm thử logic thuật toán...
 %PY_CMD% src/verify_pipeline.py
 if not %errorlevel%==0 (
     echo [Lỗi] Dừng lại do Bước 2 thất bại.
@@ -96,7 +122,7 @@ if not %errorlevel%==0 (
 )
 
 echo.
-echo [2/4] Đang xử lý dữ liệu M5, vẽ EDA và tạo kịch bản...
+echo [2/5] Đang xử lý dữ liệu M5, vẽ EDA và tạo kịch bản...
 %PY_CMD% src/prepare_data.py
 if not %errorlevel%==0 (
     echo [Lỗi] Dừng lại do Bước 3 thất bại.
@@ -105,7 +131,7 @@ if not %errorlevel%==0 (
 )
 
 echo.
-echo [3/4] Đang chạy thực nghiệm 3 kịch bản x 4 thuật toán...
+echo [3/5] Đang chạy thực nghiệm 3 kịch bản x 4 thuật toán...
 %PY_CMD% src/run_experiments.py
 if not %errorlevel%==0 (
     echo [Lỗi] Dừng lại do Bước 4 thất bại.
@@ -114,7 +140,22 @@ if not %errorlevel%==0 (
 )
 
 echo.
-echo [4/4] Đang mở ứng dụng Demo Streamlit...
+echo [4/5] Đang đối chứng Exact MILP và phân tích độ nhạy...
+%PY_CMD% src/verify_optimality_milp.py
+if not %errorlevel%==0 (
+    echo [Lỗi] Dừng lại do đối chứng MILP thất bại.
+    pause
+    goto MENU
+)
+%PY_CMD% src/sensitivity_analysis.py
+if not %errorlevel%==0 (
+    echo [Lỗi] Dừng lại do phân tích độ nhạy thất bại.
+    pause
+    goto MENU
+)
+
+echo.
+echo [5/5] Đang mở ứng dụng Demo Streamlit...
 %PY_CMD% -m streamlit run app/app.py
 pause
 goto MENU

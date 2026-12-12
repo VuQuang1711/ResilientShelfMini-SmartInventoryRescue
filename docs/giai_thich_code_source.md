@@ -1,5 +1,7 @@
 # Tài liệu Giải thích Mã nguồn Thư mục `src/` bằng Mã giả (Toàn bộ Lớp và Hàm)
 
+> **Lưu ý phiên bản:** Tài liệu mã giả chi tiết dưới đây mô tả 7 mô-đun cốt lõi từ mốc MVP `run_03`. Phiên bản hoàn thiện `run_10` giữ nguyên kiến trúc 7 mô-đun này đồng thời mở rộng thêm **mã hóa Route-Gate (`g_ij`)**, **Local Search đa SKU (`N1–N6`)** cho bài toán NP-hard `10 kho × 6 SKU` và bổ sung 2 mô-đun kiểm chứng độc lập: `src/verify_optimality_milp.py` và `src/sensitivity_analysis.py` (xem tóm tắt tại [`README.md`](../README.md)).
+
 - **Cuộc thi:** HUIT Data Science Challenge 2026 — **Team Chuyển Kho**
 - **Đề tài:** Tối ưu điều chuyển tồn kho đa cửa hàng dưới nhu cầu bất định bằng thuật toán lai Kirchhoff’s Law Algorithm và Tìm kiếm cục bộ (`KLA–LS`)
 - **Phạm vi:** Toàn bộ **07 tệp** trong thư mục `src/`, gồm **01 lớp dữ liệu** (`ProblemInstance` với 2 thuộc tính) và **35 hàm cấp module** (cùng các hàm nội bộ `obj_k`, `ls_hook`) — phủ **42/42 thành phần (100%)**.

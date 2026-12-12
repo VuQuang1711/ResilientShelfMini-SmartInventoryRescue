@@ -1,5 +1,7 @@
 # Báo cáo Rà soát Toàn bộ Dự án so với Tài liệu Hướng dẫn (Review Task)
 
+> **Lưu ý phiên bản (lịch sử MVP):** Tài liệu này ghi nhận mốc rà soát vòng đầu ở quy mô MVP `4 kho × 3 SKU` (`run_03`, ngày 22/11/2026). Phiên bản hoàn thiện nộp Sơ khảo hiện tại đã nâng cấp lên bài toán **NP-hard `10 kho × 6 SKU` (`run_10`, ngày 12/12/2026)** — xem thông số và kết quả mới nhất tại [`README.md`](../README.md), [`docs/assumptions.md`](assumptions.md) và [`results/logs/run_10.md`](../results/logs/run_10.md).
+
 - **Đội thi:** Team Chuyển Kho — HUIT Data Science Challenge 2026
 - **Thời điểm rà soát:** 22/11/2026
 - **Tài liệu đối chiếu:** `docs/Team_Chuyen_Kho_Huong_dan_So_khao_Step_by_Step.pdf`

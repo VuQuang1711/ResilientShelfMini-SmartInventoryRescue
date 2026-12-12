@@ -180,11 +180,41 @@ def test_optimization_and_local_search() -> None:
     print("  [PASS] Toàn bộ thuật toán hoạt động chính xác, khả thi 100% và KLA-LS cải thiện nghiệm rõ rệt.")
 
 
+def test_fixed_charge_nphard_beats_greedy() -> None:
+    print("[TEST 5] Kiểm tra bài toán NP-hard có phí cố định chuyến F_ij (KLA-LS gộp tuyến thắng Greedy)...")
+    # CA_1 thiếu 40 đv SKU 1 và 40 đv SKU 2.
+    # CA_2 (cước rẻ 1.5$) chỉ dư 20 đv mỗi SKU; CA_3 (cước 2.0$) dư dồi dào 60 đv mỗi SKU.
+    # Greedy mở CẢ 2 chuyến CA_2->CA_1 và CA_3->CA_1 (tốn 2 × 180$ = 360$ phí cố định).
+    # KLA-LS gom toàn bộ lên 1 chuyến duy nhất CA_3->CA_1 (tiết kiệm 180$ phí xe, chỉ tốn thêm 20$ cước biến đổi)!
+    forecast = np.array([[60, 60], [30, 30], [50, 50], [30, 30]], dtype=float)
+    init_inv = np.array([[20, 20], [50, 50], [110, 110], [30, 30]], dtype=int)
+    safety = forecast.astype(int)
+    cap = np.maximum(np.ceil(forecast * 2.5).astype(int), init_inv)
+    fixed_mat = np.full((4, 4), 180.0, dtype=float)
+    np.fill_diagonal(fixed_mat, 0.0)
+    inst = _make_instance("FIXED_CHARGE_TEST", init_inv, safety, cap, forecast)
+    inst.fixed_transfer_cost = fixed_mat
+
+    x_gr, _ = solve_greedy(inst)
+    x_kl, info_kl = solve_kla_ls(inst, pop_size=15, max_iter=35, seed=42, ls_every=10)
+    ev_gr = compute_objective_from_demand(x_gr, inst, inst.forecast_demand)
+    ev_kl = compute_objective_from_demand(x_kl, inst, inst.forecast_demand)
+
+    print(
+        f"  Greedy : F = {ev_gr['total_cost']:.2f} USD ({ev_gr['active_routes']} chuyến) | "
+        f"KLA-LS : F = {ev_kl['total_cost']:.2f} USD ({ev_kl['active_routes']} chuyến)"
+    )
+    assert ev_kl["total_cost"] < ev_gr["total_cost"], "KLA-LS phải thắng chặt Greedy trên bài toán NP-hard có F_ij!"
+    assert ev_kl["active_routes"] < ev_gr["active_routes"], "KLA-LS phải gộp được ít chuyến xe hơn Greedy!"
+    print("  [PASS] KLA-LS gộp chuyến đa SKU và vượt trội hoàn toàn Greedy trên bài toán NP-hard!")
+
+
 def main() -> int:
     test_edge_cases()
     test_fill_rate_zero_demand_and_feasibility()
     test_kla_continuous()
     test_optimization_and_local_search()
+    test_fixed_charge_nphard_beats_greedy()
     print("\n=== TẤT CẢ KIỂM THỬ LOGIC ĐỀU ĐẠT (ALL PASS) ===")
     return 0
 

@@ -104,6 +104,9 @@ def _build_record(
         "seed": seed,
         "total_cost": round(float(m["total_cost"]), 4),
         "transfer_cost": round(float(m["transfer_cost"]), 4),
+        "variable_transfer_cost": round(float(m["variable_transfer_cost"]), 4),
+        "fixed_transfer_cost": round(float(m["fixed_transfer_cost"]), 4),
+        "active_routes": int(m["active_routes"]),
         "shortage_cost": round(float(m["shortage_cost"]), 4),
         "holding_cost": round(float(m["holding_cost"]), 4),
         "unmet_demand": round(float(m["unmet_demand"]), 4),
@@ -128,14 +131,15 @@ def plot_compare_cost(summary_df: pd.DataFrame, out_path: Path) -> None:
     agg = agg.loc[scen_order, meth_order]
 
     fig, ax = plt.subplots(figsize=(9.5, 5.2))
-    agg.plot(kind="bar", ax=ax, width=0.72)
-    ax.set_title("So sánh tổng chi phí (USD) trên tập kiểm tra 7 ngày theo kịch bản", fontsize=11.5, fontweight="bold")
+    agg.plot(kind="bar", ax=ax, width=0.74)
+    ax.set_title("So sánh tổng chi phí (USD) — NP-hard có phí cố định chuyến F_ij (10 kho × 6 SKU)", fontsize=11.0, fontweight="bold")
     ax.set_xlabel("Kịch bản nhu cầu")
     ax.set_ylabel("Tổng chi phí trung bình (USD) — càng thấp càng tốt")
+    ax.set_ylim(0, agg.to_numpy().max() * 1.14)
     ax.tick_params(axis="x", rotation=0)
     ax.grid(axis="y", alpha=0.3)
     for container in ax.containers:
-        ax.bar_label(container, fmt="%.1f", fontsize=8, padding=2)
+        ax.bar_label(container, fmt="%.0f", fontsize=8, padding=2)
     ax.legend(title="Phương pháp")
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
@@ -355,6 +359,7 @@ def main() -> int:
         .agg(
             mean_total_cost=("total_cost", "mean"),
             std_total_cost=("total_cost", "std"),
+            mean_routes=("active_routes", "mean"),
             mean_unmet=("unmet_demand", "mean"),
             mean_fill_rate=("fill_rate", "mean"),
             mean_forecast_obj=("forecast_objective", "mean"),

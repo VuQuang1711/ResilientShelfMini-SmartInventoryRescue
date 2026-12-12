@@ -1,26 +1,29 @@
 """
 prepare_data.py
 ---------------
-Thực hiện trọn vẹn STEP 1, STEP 2 và STEP 3 theo hướng dẫn vòng sơ khảo:
-- STEP 1: Đọc tiết kiệm RAM từ data/raw/sales_train_validation.csv, lọc 4 cửa hàng
-          CA_1..CA_4, chọn 3 item_id có tổng doanh số > 0 ở cả 4 cửa hàng trong
-          49 ngày cuối -> lưu data/m5_selected.csv.
+Thực hiện trọn vẹn STEP 1, STEP 2 và STEP 3 trên dữ liệu thực tế Kaggle M5 mở rộng:
+- STEP 1: Đọc tiết kiệm RAM từ data/raw/sales_train_validation.csv, lọc toàn bộ
+          10 cửa hàng thuộc 3 bang (CA_1..CA_4, TX_1..TX_3, WI_1..WI_3), chọn
+          6 item_id bán chạy nhất có tổng doanh số > 0 ở cả 10 cửa hàng trong
+          49 ngày cuối (2.940 quan sát sạch) -> lưu data/m5_selected.csv.
 - STEP 2: Kiểm tra chất lượng dữ liệu (không xóa ngày doanh số = 0), vẽ 3 biểu đồ
           EDA (results/eda_01.png, eda_02.png, eda_03.png), tách chặt 42 ngày lịch
           sử / 7 ngày kiểm tra (chống data leakage), tính dự báo 7 ngày từ trung
           bình 7 ngày lịch sử cuối -> lưu data/demand_forecast.csv và
           data/demand_actual_test.csv.
-- STEP 3: Sinh kịch bản tồn kho đầu kỳ (CA_1 ~50%, CA_2/CA_3 ~160%, CA_4 ~110%),
-          ngưỡng an toàn 100%, sức chứa >=200%, ma trận chi phí điều chuyển đối
-          xứng 1.0–3.5 USD/đơn vị, và 3 kịch bản NORMAL / FLASH_SALE / SURGE
+- STEP 3: Sinh kịch bản tồn kho đầu kỳ đa vùng (CA_1/WI_1=50%, TX_1=55%, CA_4=80%,
+          TX_3=115%, CA_2/WI_2=155%, CA_3/TX_2/WI_3=160%), ngưỡng an toàn 100%,
+          sức chứa >=200%, ma trận chi phí đối xứng nội bang (1.0–2.5 USD) và
+          liên bang (3.6–5.55 USD), cùng 3 kịch bản NORMAL / FLASH_SALE / SURGE
           -> lưu data/inventory_scenario.csv, data/transfer_cost.csv, data/scenarios.csv.
 """
 
 from __future__ import annotations
 
 import math
+import zipfile
 from pathlib import Path
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 
 import matplotlib
 matplotlib.use("Agg")
@@ -33,35 +36,94 @@ DATA_DIR = PROJECT_ROOT / "data"
 RAW_CSV = DATA_DIR / "raw" / "sales_train_validation.csv"
 RESULTS_DIR = PROJECT_ROOT / "results"
 
-STORES: List[str] = ["CA_1", "CA_2", "CA_3", "CA_4"]
-N_ITEMS = 3
+STORES: List[str] = [
+    "CA_1", "CA_2", "CA_3", "CA_4",
+    "TX_1", "TX_2", "TX_3",
+    "WI_1", "WI_2", "WI_3",
+]
+N_ITEMS = 6
 N_RECENT_DAYS = 49
 N_HISTORY_DAYS = 42
 N_TEST_DAYS = 7
 
-# Quy tắc mô phỏng tồn kho đầu kỳ (công bố trong docs/assumptions.md)
-INITIAL_INV_RATIO = {
+# Quy tắc mô phỏng tồn kho đầu kỳ cho 10 cửa hàng thuộc 3 bang (công bố trong docs/assumptions.md)
+INITIAL_INV_RATIO: Dict[str, float] = {
     "CA_1": 0.50,
-    "CA_2": 1.60,
+    "CA_2": 1.55,
     "CA_3": 1.60,
-    "CA_4": 1.10,
+    "CA_4": 0.80,
+    "TX_1": 0.55,
+    "TX_2": 1.60,
+    "TX_3": 1.15,
+    "WI_1": 0.50,
+    "WI_2": 1.55,
+    "WI_3": 1.60,
 }
 SAFETY_TARGET_RATIO = 1.00
 CAPACITY_RATIO = 2.00
 
 # Ma trận chi phí điều chuyển giả định (USD/đơn vị), đối xứng, đường chéo = 0
-TRANSFER_COST_MATRIX = {
+# Nội bang: 1.0 - 2.5 USD/đv | Liên bang: 3.6 - 5.55 USD/đv
+INTRA_STATE_COST: Dict[Tuple[str, str], float] = {
     ("CA_1", "CA_2"): 1.5,
-    ("CA_1", "CA_3"): 2.5,
-    ("CA_1", "CA_4"): 3.5,
+    ("CA_1", "CA_3"): 2.0,
+    ("CA_1", "CA_4"): 2.5,
     ("CA_2", "CA_3"): 1.0,
     ("CA_2", "CA_4"): 2.0,
-    ("CA_3", "CA_4"): 3.0,
+    ("CA_3", "CA_4"): 2.2,
+    ("TX_1", "TX_2"): 1.4,
+    ("TX_1", "TX_3"): 2.0,
+    ("TX_2", "TX_3"): 1.2,
+    ("WI_1", "WI_2"): 1.3,
+    ("WI_1", "WI_3"): 1.9,
+    ("WI_2", "WI_3"): 1.2,
 }
+
+INTER_STATE_BASE: Dict[Tuple[str, str], float] = {
+    ("CA", "TX"): 3.6,
+    ("TX", "CA"): 3.6,
+    ("TX", "WI"): 3.9,
+    ("WI", "TX"): 3.9,
+    ("CA", "WI"): 4.8,
+    ("WI", "CA"): 4.8,
+}
+
+# Phí mở chuyến xe cố định F_ij (USD / chuyến, dùng chung cho mọi SKU trên cùng tuyến i -> j)
+FIXED_COST_INTRA_STATE_USD = 180.0
+FIXED_COST_INTER_STATE_USD = 400.0
+
+
+def get_pair_fixed_cost(s_from: str, s_to: str) -> float:
+    """Trả về phí mở chuyến xe cố định (USD/chuyến) giữa 2 cửa hàng."""
+    if s_from == s_to:
+        return 0.0
+    if s_from.split("_")[0] == s_to.split("_")[0]:
+        return FIXED_COST_INTRA_STATE_USD
+    return FIXED_COST_INTER_STATE_USD
+
+
+def get_pair_transfer_cost(s_from: str, s_to: str) -> float:
+    """Trả về cước điều chuyển đối xứng (USD/đv) giữa 2 cửa hàng."""
+    if s_from == s_to:
+        return 0.0
+    if (s_from, s_to) in INTRA_STATE_COST:
+        return float(INTRA_STATE_COST[(s_from, s_to)])
+    if (s_to, s_from) in INTRA_STATE_COST:
+        return float(INTRA_STATE_COST[(s_to, s_from)])
+    st_i, idx_i = s_from.split("_")
+    st_j, idx_j = s_to.split("_")
+    base = INTER_STATE_BASE[(st_i, st_j)]
+    return round(base + 0.15 * (int(idx_i) + int(idx_j) - 2), 2)
 
 
 def step1_select_m5_data(raw_csv: Path = RAW_CSV) -> Tuple[pd.DataFrame, List[str], List[str]]:
-    """STEP 1: Lọc 4 cửa hàng × 3 sản phẩm × 49 ngày cuối từ file M5 gốc."""
+    """STEP 1: Lọc 10 cửa hàng × 6 sản phẩm × 49 ngày cuối từ file M5 gốc."""
+    if not raw_csv.exists() or raw_csv.stat().st_size == 0:
+        raw_zip = raw_csv.with_suffix(".csv.zip")
+        if raw_zip.exists() and raw_zip.stat().st_size > 0:
+            print(f"[STEP 1] Phát hiện file nén {raw_zip.name}, đang tự động giải nén vào {raw_csv.parent}...")
+            with zipfile.ZipFile(raw_zip, "r") as zf:
+                zf.extractall(raw_csv.parent)
     if not raw_csv.exists() or raw_csv.stat().st_size == 0:
         raise FileNotFoundError(
             f"Không tìm thấy dữ liệu M5 gốc tại: {raw_csv}\n"
@@ -70,7 +132,6 @@ def step1_select_m5_data(raw_csv: Path = RAW_CSV) -> Tuple[pd.DataFrame, List[st
             "và đặt vào thư mục data/raw/."
         )
 
-    # Đọc dòng tiêu đề trước để chỉ nạp 49 cột ngày cuối (tiết kiệm RAM)
     header_cols = pd.read_csv(raw_csv, nrows=0).columns.tolist()
     day_cols = [c for c in header_cols if c.startswith("d_")]
     if len(day_cols) < N_RECENT_DAYS:
@@ -89,10 +150,6 @@ def step1_select_m5_data(raw_csv: Path = RAW_CSV) -> Tuple[pd.DataFrame, List[st
     raw["last49_sum"] = raw[recent_days].sum(axis=1)
     raw["last7_hist_sum"] = raw[last7_hist_days].sum(axis=1)
 
-    # Yêu cầu chặt theo ghi chú STEP 1:
-    # - Xuất hiện đủ ở cả 4 cửa hàng
-    # - Mỗi chuỗi (store_id x item_id) đều có tổng bán > 0 trong 49 ngày
-    #   (và ưu tiên sản phẩm có tổng bán > 0 trong 7 ngày lịch sử cuối để dự báo > 0)
     store_counts = raw.groupby("item_id")["store_id"].nunique()
     min_49_by_item = raw.groupby("item_id")["last49_sum"].min()
     min_7h_by_item = raw.groupby("item_id")["last7_hist_sum"].min()
@@ -104,11 +161,10 @@ def step1_select_m5_data(raw_csv: Path = RAW_CSV) -> Tuple[pd.DataFrame, List[st
     ].index
 
     if len(valid_ids) < N_ITEMS:
-        # Dự phòng: chỉ yêu cầu mỗi chuỗi > 0 trong 49 ngày
         valid_ids = store_counts[(store_counts == len(STORES)) & (min_49_by_item > 0)].index
 
     if len(valid_ids) < N_ITEMS:
-        raise ValueError("Không tìm đủ 3 sản phẩm thỏa mãn bán ở cả 4 cửa hàng với doanh số dương.")
+        raise ValueError(f"Không tìm đủ {N_ITEMS} sản phẩm thỏa mãn bán ở cả {len(STORES)} cửa hàng.")
 
     candidates = raw[raw["item_id"].isin(valid_ids)].copy()
     scores = candidates.groupby("item_id")["last49_sum"].sum()
@@ -124,9 +180,15 @@ def step1_select_m5_data(raw_csv: Path = RAW_CSV) -> Tuple[pd.DataFrame, List[st
     out_cols = ["item_id", "store_id"] + recent_days
     out_df = selected[out_cols].copy()
     out_path = DATA_DIR / "m5_selected.csv"
-    out_df.to_csv(out_path, index=False)
+    try:
+        out_df.to_csv(out_path, index=False)
+    except PermissionError:
+        if out_path.exists() and pd.read_csv(out_path).equals(out_df):
+            print(f"[STEP 1 INFO] {out_path.name} đang được chương trình khác mở nhưng nội dung đã khớp 100%, tiếp tục bước tiếp theo.")
+        else:
+            raise
 
-    print(f"[STEP 1 OK] Đã lưu {out_path.name} | Items: {chosen_items} | Rows: {len(out_df)}")
+    print(f"[STEP 1 OK] Đã lưu {out_path.name} | Stores: {len(STORES)} | Items ({len(chosen_items)}): {chosen_items} | Rows: {len(out_df)}")
     return out_df, chosen_items, recent_days
 
 
@@ -152,7 +214,7 @@ def step2_eda_and_forecast(
 
     # --- 2. Dự báo đơn giản (CHỈ dùng lịch sử, KHÔNG nhìn thấy 7 ngày test) ---
     last7_hist = history_days[-7:]
-    prev7_hist = history_days[-14:-7]  # Dùng so sánh Seasonal Naive (tuần trước đó)
+    prev7_hist = history_days[-14:-7]
 
     forecast_rows = []
     actual_rows = []
@@ -190,74 +252,87 @@ def step2_eda_and_forecast(
     forecast_df.to_csv(DATA_DIR / "demand_forecast.csv", index=False)
     actual_df.to_csv(DATA_DIR / "demand_actual_test.csv", index=False)
 
-    # Đánh giá độ chính xác dự báo (chỉ để báo cáo EDA, không tuning)
     merged_eval = forecast_df.merge(actual_df[["item_id", "store_id", "actual_7d"]], on=["item_id", "store_id"])
     mae_ma7 = float(np.mean(np.abs(merged_eval["forecast_7d"] - merged_eval["actual_7d"])))
     mae_snaive = float(np.mean(np.abs(merged_eval["seasonal_naive_7d"] - merged_eval["actual_7d"])))
 
-    # --- 3. Biểu đồ EDA 01: Biến động doanh số 49 ngày theo sản phẩm & cửa hàng ---
-    fig, axes = plt.subplots(len(chosen_items), 1, figsize=(11, 8.5), sharex=True)
-    if len(chosen_items) == 1:
-        axes = [axes]
+    # --- 3. Biểu đồ EDA 01: Biến động doanh số 49 ngày theo 3 bang (CA, TX, WI) cho 6 SKU ---
+    sel_with_state = selected.copy()
+    sel_with_state["state"] = sel_with_state["store_id"].str.split("_").str[0]
+    fig, axes = plt.subplots(3, 2, figsize=(13, 9.2), sharex=True)
+    axes_flat = axes.ravel()
     x_idx = np.arange(1, N_RECENT_DAYS + 1)
-    for ax, item_id in zip(axes, chosen_items):
-        sub = selected[selected["item_id"] == item_id]
-        for store_id in STORES:
-            srow = sub[sub["store_id"] == store_id]
-            if not srow.empty:
-                y = srow[recent_days].iloc[0].to_numpy(dtype=float)
-                ax.plot(x_idx, y, marker="o", markersize=2.5, linewidth=1.4, label=store_id)
-        ax.axvline(N_HISTORY_DAYS + 0.5, color="crimson", linestyle="--", linewidth=1.3, label="Ranh giới History / Test" if ax is axes[0] else None)
-        ax.set_title(f"Biến động doanh số 49 ngày gần nhất — {item_id}", fontsize=10.5, fontweight="bold")
-        ax.set_ylabel("Doanh số (đv/ngày)")
+    state_colors = {"CA": "#1f77b4", "TX": "#ff7f0e", "WI": "#2ca02c"}
+    for ax, item_id in zip(axes_flat, chosen_items):
+        sub = sel_with_state[sel_with_state["item_id"] == item_id]
+        for st in ["CA", "TX", "WI"]:
+            y = sub[sub["state"] == st][recent_days].sum(axis=0).to_numpy(dtype=float)
+            ax.plot(x_idx, y, marker="o", markersize=2.2, linewidth=1.4, label=f"Bang {st}", color=state_colors[st])
+        ax.axvline(N_HISTORY_DAYS + 0.5, color="crimson", linestyle="--", linewidth=1.2, label="History / Test" if ax is axes_flat[0] else None)
+        ax.set_title(f"{item_id}", fontsize=10.5, fontweight="bold")
+        ax.set_ylabel("Đv/ngày")
         ax.grid(alpha=0.3)
-        ax.legend(loc="upper right", ncol=5, fontsize=8)
-    axes[-1].set_xlabel(f"Ngày trong cửa sổ 49 ngày ({recent_days[0]} → {recent_days[-1]}) | Ngày 1–42: Lịch sử, Ngày 43–49: Test")
-    fig.suptitle("EDA 01: Chuỗi thời gian doanh số bán lẻ M5 (4 cửa hàng × 3 sản phẩm)", fontsize=12, fontweight="bold")
+        ax.legend(loc="upper right", ncol=2, fontsize=7.5)
+    axes_flat[4].set_xlabel(f"Ngày ({recent_days[0]} → {recent_days[-1]} | 1–42: History, 43–49: Test)")
+    axes_flat[5].set_xlabel(f"Ngày ({recent_days[0]} → {recent_days[-1]} | 1–42: History, 43–49: Test)")
+    fig.suptitle("EDA 01: Chuỗi thời gian doanh số 49 ngày theo 3 bang (10 cửa hàng × 6 SKU)", fontsize=12, fontweight="bold")
     fig.tight_layout(rect=[0, 0, 1, 0.96])
     fig.savefig(RESULTS_DIR / "eda_01.png", dpi=150)
     plt.close(fig)
 
-    # --- 4. Biểu đồ EDA 02: Tổng doanh số 42 ngày lịch sử theo cửa hàng & sản phẩm ---
+    # --- 4. Biểu đồ EDA 02: Tổng doanh số 42 ngày lịch sử theo 10 cửa hàng (xếp chồng 6 SKU) ---
     hist_totals = selected[["item_id", "store_id"]].copy()
     hist_totals["total_42d"] = selected[history_days].sum(axis=1)
     pivot_42 = hist_totals.pivot(index="store_id", columns="item_id", values="total_42d").loc[STORES, chosen_items]
 
-    fig, ax = plt.subplots(figsize=(9, 5))
-    pivot_42.plot(kind="bar", ax=ax, width=0.72)
-    ax.set_title("EDA 02: Tổng doanh số 42 ngày lịch sử theo cửa hàng và sản phẩm", fontsize=11.5, fontweight="bold")
-    ax.set_xlabel("Cửa hàng")
+    fig, ax = plt.subplots(figsize=(10, 5.2))
+    pivot_42.plot(kind="bar", stacked=True, ax=ax, width=0.68, colormap="tab10")
+    totals_per_store = pivot_42.sum(axis=1)
+    for idx_s, tot in enumerate(totals_per_store):
+        ax.text(idx_s, tot + totals_per_store.max() * 0.018, f"{int(tot):,}", ha="center", va="bottom", fontsize=8.5, fontweight="bold")
+    ax.set_title("EDA 02: Tổng doanh số 42 ngày lịch sử theo 10 cửa hàng (6 SKU)", fontsize=11.5, fontweight="bold")
+    ax.set_xlabel("Cửa hàng (3 bang: CA, TX, WI)")
     ax.set_ylabel("Tổng doanh số 42 ngày (đơn vị)")
+    ax.set_ylim(0, totals_per_store.max() * 1.14)
     ax.tick_params(axis="x", rotation=0)
     ax.grid(axis="y", alpha=0.3)
-    for container in ax.containers:
-        ax.bar_label(container, fmt="%.0f", fontsize=8, padding=2)
-    ax.legend(title="Sản phẩm")
+    ax.legend(title="Sản phẩm (SKU)", ncol=3, fontsize=8, loc="upper right")
     fig.tight_layout()
     fig.savefig(RESULTS_DIR / "eda_02.png", dpi=150)
     plt.close(fig)
 
-    # --- 5. Biểu đồ EDA 03: Chênh lệch nhu cầu 7 ngày dự báo giữa các cửa hàng ---
-    pivot_f7 = forecast_df.pivot(index="item_id", columns="store_id", values="forecast_7d").loc[chosen_items, STORES]
-    fig, ax = plt.subplots(figsize=(9, 5))
-    pivot_f7.plot(kind="bar", ax=ax, width=0.72)
-    ax.set_title("EDA 03: Mức chênh lệch nhu cầu dự báo 7 ngày giữa 4 cửa hàng", fontsize=11.5, fontweight="bold")
+    # --- 5. Biểu đồ EDA 03: Bản đồ nhiệt nhu cầu dự báo 7 ngày (10 cửa hàng × 6 SKU) ---
+    pivot_f7 = forecast_df.pivot(index="store_id", columns="item_id", values="forecast_7d").loc[STORES, chosen_items]
+    fig, ax = plt.subplots(figsize=(10, 5.2))
+    im = ax.imshow(pivot_f7.to_numpy(), cmap="YlGnBu", aspect="auto")
+    ax.set_xticks(np.arange(len(chosen_items)))
+    ax.set_xticklabels(chosen_items, fontsize=8.5, rotation=15, ha="right")
+    ax.set_yticks(np.arange(len(STORES)))
+    ax.set_yticklabels(STORES, fontsize=9)
+    vals = pivot_f7.to_numpy()
+    vmax = vals.max()
+    for r in range(vals.shape[0]):
+        for c in range(vals.shape[1]):
+            v = vals[r, c]
+            txt_col = "white" if v > vmax * 0.55 else "black"
+            ax.text(c, r, f"{v:.0f}", ha="center", va="center", color=txt_col, fontsize=8.5, fontweight="bold")
+    cbar = fig.colorbar(im, ax=ax, pad=0.02)
+    cbar.set_label("Dự báo nhu cầu 7 ngày (đơn vị)", fontsize=9)
+    ax.set_title("EDA 03: Phân bố nhu cầu dự báo 7 ngày trên mạng lưới 10 cửa hàng × 6 SKU", fontsize=11.5, fontweight="bold")
     ax.set_xlabel("Sản phẩm (SKU)")
-    ax.set_ylabel("Dự báo nhu cầu 7 ngày (đơn vị)")
-    ax.tick_params(axis="x", rotation=0)
-    ax.grid(axis="y", alpha=0.3)
-    for container in ax.containers:
-        ax.bar_label(container, fmt="%.0f", fontsize=8, padding=2)
-    ax.legend(title="Cửa hàng")
+    ax.set_ylabel("Cửa hàng")
     fig.tight_layout()
     fig.savefig(RESULTS_DIR / "eda_03.png", dpi=150)
     plt.close(fig)
 
-    # --- 6. Lưu báo cáo EDA Markdown để dễ trích dẫn vào báo cáo sơ khảo ---
+    # --- 6. Lưu báo cáo EDA Markdown ---
+    total_hist_units = int(pivot_42.to_numpy().sum())
     eda_lines = [
         "# Báo cáo Kiểm tra Dữ liệu & EDA (STEP 2)",
         "",
+        f"- **Phạm vi dữ liệu M5 thật:** {len(STORES)} cửa hàng (`{', '.join(STORES)}`) × {len(chosen_items)} SKU × {n_days} ngày = **{sales_values.size:,} quan sát**",
         f"- **Số chuỗi (`store × item`):** {n_rows}",
+        f"- **Tổng lượng bán 42 ngày lịch sử:** {total_hist_units:,} đơn vị",
         f"- **Số ngày quan sát:** {n_days} (`{recent_days[0]} .. {recent_days[-1]}`)",
         f"  - Lịch sử (*History*): {N_HISTORY_DAYS} ngày (`{history_days[0]} .. {history_days[-1]}`)",
         f"  - Kiểm tra (*Test*): {N_TEST_DAYS} ngày (`{test_days[0]} .. {test_days[-1]}`)",
@@ -266,7 +341,7 @@ def step2_eda_and_forecast(
         f"- **Số ngày doanh số `= 0`:** {n_zeros} / {sales_values.size} ({zero_pct:.2f}%) *(Giữ nguyên, không xóa)*",
         "",
         "## So sánh sai số dự báo 7 ngày trên tập test *(chỉ tham khảo EDA)*",
-        f"- **MAE Trung bình 7 ngày lịch sử cuối (dùng cho MVP):** `{mae_ma7:.2f} đơn vị`",
+        f"- **MAE Trung bình 7 ngày lịch sử cuối (dùng cho mô hình):** `{mae_ma7:.2f} đơn vị`",
         f"- **MAE Đối chứng 7 ngày tuần liền trước đó (`lag 2w`):** `{mae_snaive:.2f} đơn vị`",
         "",
         "## Bảng tổng hợp Dự báo 7 ngày vs Thực tế 7 ngày",
@@ -278,7 +353,8 @@ def step2_eda_and_forecast(
     (RESULTS_DIR / "eda_report.md").write_text("\n".join(eda_lines) + "\n", encoding="utf-8")
 
     print(f"[STEP 2 OK] Đã lưu demand_forecast.csv, demand_actual_test.csv và 3 biểu đồ eda_01..03.png.")
-    print(f"            Kiểm tra chất lượng: NaN={n_missing}, âm={n_negative}, bằng 0={n_zeros} ({zero_pct:.2f}%).")
+    print(f"            Tổng 42 ngày lịch sử: {total_hist_units:,} đv | MAE(MA7)={mae_ma7:.2f} | MAE(lag2w)={mae_snaive:.2f}")
+    print(f"            Chất lượng: NaN={n_missing}, âm={n_negative}, bằng 0={n_zeros}/{sales_values.size} ({zero_pct:.2f}%).")
     return forecast_df, actual_df
 
 
@@ -286,8 +362,7 @@ def step3_create_scenarios(
     forecast_df: pd.DataFrame,
     chosen_items: List[str],
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """STEP 3: Sinh tồn kho đầu kỳ, sức chứa, ma trận chi phí và 3 kịch bản nhu cầu."""
-    # --- 1. Tồn kho đầu kỳ, ngưỡng an toàn, sức chứa (CHỈ từ forecast_7d) ---
+    """STEP 3: Sinh tồn kho đầu kỳ, sức chứa, ma trận chi phí 10×10 và 3 kịch bản nhu cầu."""
     inv_rows = []
     for _, row in forecast_df.iterrows():
         item_id = row["item_id"]
@@ -313,49 +388,61 @@ def step3_create_scenarios(
     inv_df = pd.DataFrame(inv_rows)
     inv_df.to_csv(DATA_DIR / "inventory_scenario.csv", index=False)
 
-    # --- 2. Ma trận chi phí điều chuyển đối xứng, đường chéo = 0 ---
     cost_rows = []
     for s_from in STORES:
         for s_to in STORES:
-            if s_from == s_to:
-                c = 0.0
-            else:
-                pair = (s_from, s_to) if (s_from, s_to) in TRANSFER_COST_MATRIX else (s_to, s_from)
-                c = float(TRANSFER_COST_MATRIX[pair])
-            cost_rows.append({"from_store": s_from, "to_store": s_to, "unit_cost_usd": c})
+            c = get_pair_transfer_cost(s_from, s_to)
+            f_fix = get_pair_fixed_cost(s_from, s_to)
+            cost_rows.append(
+                {
+                    "from_store": s_from,
+                    "to_store": s_to,
+                    "unit_cost_usd": c,
+                    "fixed_cost_usd": f_fix,
+                }
+            )
     cost_df = pd.DataFrame(cost_rows)
     cost_df.to_csv(DATA_DIR / "transfer_cost.csv", index=False)
 
-    # --- 3. Định nghĩa 3 kịch bản (hệ số tăng chỉ áp dụng cho 1 cửa hàng & 1 sản phẩm) ---
-    target_store = "CA_1"
-    target_item = chosen_items[0]  # Sản phẩm doanh số lớn nhất trong 3 SKU được chọn
+    # 3 kịch bản: sốc cầu cục bộ đồng thời tại 3 cửa hàng trọng điểm 3 bang (CA_1, TX_1, WI_1) cho 2 SKU bán chạy nhất
+    shock_stores = ["CA_1", "TX_1", "WI_1"]
+    shock_items = chosen_items[:2]
     scenarios_rows = [
         {
             "scenario": "NORMAL",
             "item_id": "ALL",
             "store_id": "ALL",
             "multiplier": 1.0,
-            "description": "Nhu cầu gốc theo dữ liệu M5 (không có sốc cầu).",
-        },
-        {
-            "scenario": "FLASH_SALE",
-            "item_id": target_item,
-            "store_id": target_store,
-            "multiplier": 1.3,
-            "description": f"Tăng +30% nhu cầu cục bộ tại {target_store} cho sản phẩm {target_item}.",
-        },
-        {
-            "scenario": "SURGE",
-            "item_id": target_item,
-            "store_id": target_store,
-            "multiplier": 1.5,
-            "description": f"Tăng +50% nhu cầu đột biến cục bộ tại {target_store} cho sản phẩm {target_item}.",
-        },
+            "description": "Nhu cầu gốc trên toàn mạng lưới 10 cửa hàng × 6 SKU (không có sốc cầu).",
+        }
     ]
+    for st in shock_stores:
+        for it in shock_items:
+            scenarios_rows.append(
+                {
+                    "scenario": "FLASH_SALE",
+                    "item_id": it,
+                    "store_id": st,
+                    "multiplier": 1.3,
+                    "description": f"Tăng +30% nhu cầu cục bộ tại CA_1, TX_1, WI_1 cho 2 SKU chủ lực ({', '.join(shock_items)}).",
+                }
+            )
+    for st in shock_stores:
+        for it in shock_items:
+            scenarios_rows.append(
+                {
+                    "scenario": "SURGE",
+                    "item_id": it,
+                    "store_id": st,
+                    "multiplier": 1.5,
+                    "description": f"Tăng +50% nhu cầu đột biến tại CA_1, TX_1, WI_1 cho 2 SKU chủ lực ({', '.join(shock_items)}).",
+                }
+            )
+
     scenarios_df = pd.DataFrame(scenarios_rows)
     scenarios_df.to_csv(DATA_DIR / "scenarios.csv", index=False)
 
-    print("[STEP 3 OK] Đã lưu inventory_scenario.csv, transfer_cost.csv và scenarios.csv.")
+    print("[STEP 3 OK] Đã lưu inventory_scenario.csv (60 chuỗi), transfer_cost.csv (10×10) và scenarios.csv.")
     return inv_df, cost_df, scenarios_df
 
 
@@ -363,7 +450,7 @@ def main() -> int:
     selected, chosen_items, recent_days = step1_select_m5_data()
     forecast_df, _ = step2_eda_and_forecast(selected, chosen_items, recent_days)
     step3_create_scenarios(forecast_df, chosen_items)
-    print("\n[DONE] Hoàn tất chuẩn bị dữ liệu STEP 1–3. Bước tiếp theo: py src/run_experiments.py")
+    print("\n[DONE] Hoàn tất chuẩn bị dữ liệu mở rộng (10 cửa hàng × 6 SKU = 2.940 quan sát). Bước tiếp theo: py src/run_experiments.py")
     return 0
 
 

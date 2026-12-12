@@ -8,6 +8,12 @@ Cài đặt thuật toán Kirchhoff's Law Algorithm (KLA) theo bài báo gốc:
   metaheuristic algorithm for optimization problems."
   Artificial Intelligence Review, 58, 325.
   DOI: https://doi.org/10.1007/s10462-025-11289-5
+  Mã nguồn tham khảo MATLAB (BSD 3-Clause, Copyright (c) 2025, Nima Khodadadi):
+  https://www.mathworks.com/matlabcentral/fileexchange/181589-kirchhoff-s-law-algorithm-kla
+
+  Lưu ý minh bạch: Lõi liên tục `kla_optimize_continuous` kế thừa cơ chế KLA gốc
+  (~75-80% độ tương đồng) có bổ sung chuẩn hóa cường độ `min/max` nhằm ổn định số học
+  khi hàm mục tiêu tiến về 0 và bộ sửa nghiệm rời rạc cho bài toán điều chuyển tồn kho.
 
 Gồm 3 thành phần rõ ràng (STEP 6):
 1. `kla_optimize_continuous`: Lõi KLA liên tục không tham số (chỉ cần pop_size, max_iter)
@@ -299,6 +305,133 @@ def build_sku_bounds(
     return lb, ub
 
 
+def decode_3d_coupled(
+    vec: np.ndarray,
+    instance: ProblemInstance,
+    pairs: List[Tuple[int, int]],
+    prune_thresh: float = 1.0,
+    gate_thresh: float = 0.5,
+) -> np.ndarray:
+    """
+    Giải mã vector liên kết Route-Gate (P cổng mở tuyến g_ij ∈ [0, 1] + K*P lượng hàng x_ijk)
+    thành ma trận chuyển 3D khả thi (S × S × K):
+    - Tuyến (i -> j) chỉ mở khi biến cổng g_ij > gate_thresh (tránh bùng nổ số tuyến khi KLA
+      tổ hợp 3 cá thể liên tục trong không gian có phí mở chuyến cố định F_ij).
+    """
+    S, K = instance.n_stores, instance.n_items
+    P = len(pairs)
+    has_gates = vec.shape[0] == (P + K * P)
+    if has_gates:
+        gates = vec[:P]
+        flows = vec[P:]
+    else:
+        gates = np.ones(P, dtype=float)
+        flows = vec
+
+    x = np.zeros((S, S, K), dtype=int)
+    for k in range(K):
+        sub = flows[k * P : (k + 1) * P]
+        mat = np.zeros((S, S), dtype=float)
+        for idx, (i, j) in enumerate(pairs):
+            if gates[idx] <= gate_thresh:
+                continue
+            v = float(sub[idx])
+            if v >= prune_thresh:
+                mat[i, j] = v
+        x[:, :, k] = repair_sku_matrix(
+            mat,
+            instance.initial_inventory[:, k],
+            instance.max_surplus_send[:, k],
+            instance.capacity[:, k],
+            instance.transfer_cost,
+        )
+    return x
+
+
+def encode_3d_coupled(x: np.ndarray, pairs: List[Tuple[int, int]]) -> np.ndarray:
+    """Mã hóa ma trận 3D (S × S × K) về vector liên kết Route-Gate (P + K*P chiều)."""
+    K = x.shape[2]
+    P = len(pairs)
+    vec = np.zeros(P + K * P, dtype=float)
+    route_qty = x.sum(axis=2)
+    for idx, (i, j) in enumerate(pairs):
+        vec[idx] = 0.90 if route_qty[i, j] > 0 else 0.10
+    for k in range(K):
+        base = P + k * P
+        for idx, (i, j) in enumerate(pairs):
+            vec[base + idx] = float(x[i, j, k])
+    return vec
+
+
+def build_coupled_bounds_and_sparse_init(
+    instance: ProblemInstance,
+    pairs: List[Tuple[int, int]],
+    pop_size: int,
+    seed: int,
+) -> Tuple[np.ndarray, np.ndarray, List[np.ndarray]]:
+    """
+    Xây dựng cận biến và quần thể khởi tạo theo mã hóa Route-Gate (P cổng tuyến + K*P lưu lượng)
+    dùng chung 100% công bằng cho cả KLA thuần và KLA–LS trong bài toán NP-hard có phí cố định F_ij.
+    """
+    S, K = instance.n_stores, instance.n_items
+    P = len(pairs)
+    dim = P + K * P
+    lb = np.zeros(dim, dtype=float)
+    ub = np.zeros(dim, dtype=float)
+
+    surplus_stores = [i for i in range(S) if instance.max_surplus_send[i, :].sum() > 0]
+    deficit_stores = [
+        j for j in range(S) if np.any(instance.forecast_demand[j, :] > instance.initial_inventory[j, :])
+    ]
+    cand_pairs_idx = [
+        idx for idx, (i, j) in enumerate(pairs)
+        if (i in surplus_stores) and (j in deficit_stores)
+    ]
+
+    # Chỉ bật biến cổng g_ij ∈ [0, 1] trên các tuyến ứng viên (kho dư -> kho thiếu)
+    for p_idx in cand_pairs_idx:
+        ub[p_idx] = 1.0
+
+    for k in range(K):
+        lb_k, ub_k = build_sku_bounds(instance, k, pairs)
+        lb[P + k * P : P + (k + 1) * P] = lb_k
+        ub[P + k * P : P + (k + 1) * P] = ub_k
+
+    rng = np.random.default_rng(seed + 777)
+
+    # Cá thể 0: neo không điều chuyển (tất cả cổng đóng ở 0.10, lưu lượng = 0)
+    zero_sol = np.zeros(dim, dtype=float)
+    for p_idx in cand_pairs_idx:
+        zero_sol[p_idx] = 0.10
+    init_sols: List[np.ndarray] = [zero_sol]
+    if not cand_pairs_idx:
+        return lb, ub, init_sols
+
+    for _ in range(max(0, pop_size - 1)):
+        v = np.zeros(dim, dtype=float)
+        # Gán cổng ngẫu nhiên trong [0.05, 0.45] cho tuyến đóng và [0.55, 0.95] cho tuyến mở
+        for p_idx in cand_pairs_idx:
+            v[p_idx] = rng.uniform(0.05, 0.45)
+        hi = min(14, len(cand_pairs_idx))
+        lo = min(6, hi)
+        n_open = int(rng.integers(lo, hi + 1)) if hi >= lo else hi
+        chosen = rng.choice(cand_pairs_idx, size=n_open, replace=False)
+        for p_idx in chosen:
+            v[p_idx] = rng.uniform(0.55, 0.95)
+        # Khởi tạo lưu lượng trên toàn bộ tuyến ứng viên để khi KLA mở cổng tuyến mới có sẵn hàng chuyển
+        for p_idx in cand_pairs_idx:
+            _, j = pairs[p_idx]
+            for k in range(K):
+                max_v = ub[P + k * P + p_idx]
+                if max_v > 0:
+                    def_j = max(0.0, float(instance.forecast_demand[j, k] - instance.initial_inventory[j, k]))
+                    cap_v = min(max_v, def_j * 1.15)
+                    if cap_v >= 1.0:
+                        v[P + k * P + p_idx] = rng.uniform(0.25, 1.0) * cap_v
+        init_sols.append(v)
+    return lb, ub, init_sols
+
+
 def solve_kla(
     instance: ProblemInstance,
     pop_size: int = 15,
@@ -306,48 +439,68 @@ def solve_kla(
     seed: int = 42,
 ) -> Tuple[np.ndarray, Dict[str, object]]:
     """
-    Chạy thuật toán KLA thuần (không Local Search) trên nhu cầu dự báo.
-    Do các sản phẩm độc lập trong phiên bản MVP, tối ưu từng sản phẩm k theo
-    không gian 12 chiều (4 × 3 cặp cửa hàng có hướng) rồi ghép thành ma trận 3D.
+    Chạy thuật toán KLA thuần (không Local Search) trên nhu cầu dự báo:
+    - Nếu có phí mở chuyến cố định F_ij (bài toán NP-hard liên kết đa SKU): tối ưu đồng thời
+      cả K sản phẩm trên không gian liên kết K * S*(S-1) chiều với quần thể khởi tạo thưa + neo [0].
+    - Nếu không có phí cố định (tuyến tính tách rời): tối ưu từng SKU rồi ghép ma trận 3D.
     """
     t0 = time.perf_counter()
     S, K = instance.n_stores, instance.n_items
     pairs = _off_diagonal_indices(S)
-    transfers = np.zeros((S, S, K), dtype=int)
-    total_history = np.zeros(max_iter + 1, dtype=float)
 
-    for k in range(K):
-        lb, ub = build_sku_bounds(instance, k, pairs)
-        init_k = instance.initial_inventory[:, k]
-        surp_k = instance.max_surplus_send[:, k]
-        cap_k = instance.capacity[:, k]
-        fore_k = instance.forecast_demand[:, k]
+    if instance.has_fixed_cost:
+        lb, ub, init_pop = build_coupled_bounds_and_sparse_init(instance, pairs, pop_size, seed)
 
-        def obj_k(vec: np.ndarray) -> float:
-            mat = decode_vector_to_sku_matrix(
-                vec, S, pairs, init_k, surp_k, cap_k, instance.transfer_cost
-            )
-            return evaluate_sku_objective(
-                mat, init_k, fore_k, instance.transfer_cost,
-                instance.shortage_penalty, instance.leftover_cost,
-            )
+        def obj_coupled(vec: np.ndarray) -> float:
+            x3d = decode_3d_coupled(vec, instance, pairs)
+            return float(compute_objective_from_demand(x3d, instance, instance.forecast_demand)["total_cost"])
 
-        # Gieo 1 cá thể khởi tạo bằng phương án rỗng (x=0) để KLA luôn không tệ hơn No Transfer
-        init_pop = [np.zeros(len(pairs), dtype=float)]
-
-        best_vec, _, hist_k = kla_optimize_continuous(
-            objective_fn=obj_k,
+        best_vec, _, hist_all = kla_optimize_continuous(
+            objective_fn=obj_coupled,
             lb=lb,
             ub=ub,
             pop_size=pop_size,
             max_iter=max_iter,
-            seed=seed * 100 + k,
+            seed=seed,
             init_solutions=init_pop,
         )
-        transfers[:, :, k] = decode_vector_to_sku_matrix(
-            best_vec, S, pairs, init_k, surp_k, cap_k, instance.transfer_cost
-        )
-        total_history += np.asarray(hist_k, dtype=float)
+        transfers = decode_3d_coupled(best_vec, instance, pairs)
+        total_history = np.asarray(hist_all, dtype=float)
+    else:
+        transfers = np.zeros((S, S, K), dtype=int)
+        total_history = np.zeros(max_iter + 1, dtype=float)
+
+        for k in range(K):
+            lb, ub = build_sku_bounds(instance, k, pairs)
+            init_k = instance.initial_inventory[:, k]
+            surp_k = instance.max_surplus_send[:, k]
+            cap_k = instance.capacity[:, k]
+            fore_k = instance.forecast_demand[:, k]
+
+            def obj_k(vec: np.ndarray) -> float:
+                mat = decode_vector_to_sku_matrix(
+                    vec, S, pairs, init_k, surp_k, cap_k, instance.transfer_cost
+                )
+                return evaluate_sku_objective(
+                    mat, init_k, fore_k, instance.transfer_cost,
+                    instance.shortage_penalty, instance.leftover_cost,
+                )
+
+            init_pop = [np.zeros(len(pairs), dtype=float)]
+
+            best_vec, _, hist_k = kla_optimize_continuous(
+                objective_fn=obj_k,
+                lb=lb,
+                ub=ub,
+                pop_size=pop_size,
+                max_iter=max_iter,
+                seed=seed * 100 + k,
+                init_solutions=init_pop,
+            )
+            transfers[:, :, k] = decode_vector_to_sku_matrix(
+                best_vec, S, pairs, init_k, surp_k, cap_k, instance.transfer_cost
+            )
+            total_history += np.asarray(hist_k, dtype=float)
 
     elapsed = time.perf_counter() - t0
     feasible, reasons = check_feasible(transfers, instance)
@@ -363,6 +516,7 @@ def solve_kla(
         "runtime_sec": elapsed,
         "feasible": feasible,
         "forecast_objective": forecast_eval["total_cost"],
+        "active_routes": forecast_eval["active_routes"],
         "convergence_history": total_history.tolist(),
     }
     return transfers, info

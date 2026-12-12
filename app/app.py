@@ -47,9 +47,9 @@ st.caption(
 with st.expander("ℹ️ Nguồn dữ liệu & Lưu ý thông số mô phỏng (Bắt buộc đọc)", expanded=False):
     st.markdown(
         """
-- **Dữ liệu doanh số thật:** Trích xuất từ bộ dữ liệu công khai **Kaggle M5 Forecasting – Accuracy** (`sales_train_validation.csv`), phạm vi **04 cửa hàng** (`CA_1`, `CA_2`, `CA_3`, `CA_4`) × **03 sản phẩm** × **49 ngày cuối** (42 ngày lịch sử để dự báo, 07 ngày cuối giữ riêng làm tập kiểm tra — không rò rỉ dữ liệu).
-- **Dữ liệu mô phỏng (giả định minh bạch):** Do M5 là dữ liệu doanh số chứ không phải tồn kho thực, tồn kho đầu kỳ (`CA_1 ≈ 50%`, `CA_2/CA_3 ≈ 160%`, `CA_4 ≈ 110%` dự báo), ngưỡng an toàn (`100%`), sức chứa (`>= 200%`), chi phí điều chuyển (`1.0–3.5 USD/đv`), phạt thiếu hàng (`10 USD/đv`) và chi phí tồn dư (`0.5 USD/đv`) được mô phỏng theo quy tắc công bố trong `docs/assumptions.md`.
-- **Giả định MVP:** Điều chuyển thực hiện ngay đầu kỳ trước ngày thứ nhất của chu kỳ 7 ngày (**chưa xét độ trễ vận chuyển**).
+- **Dữ liệu doanh số thật:** Trích xuất từ bộ dữ liệu công khai **Kaggle M5 Forecasting – Accuracy** (`sales_train_validation.csv`), phạm vi mở rộng toàn mạng lưới **10 cửa hàng thuộc 3 bang** (`CA_1..CA_4`, `TX_1..TX_3`, `WI_1..WI_3`) × **06 sản phẩm bán chạy nhất** × **49 ngày cuối** (**2.940 quan sát sạch**, tách chặt 42 ngày lịch sử để dự báo và 07 ngày cuối làm tập kiểm tra — không rò rỉ dữ liệu).
+- **Dữ liệu mô phỏng (giả định minh bạch):** Do M5 chỉ ghi nhận doanh số, tồn kho đầu kỳ đa vùng (`CA_1/WI_1=50%`, `TX_1=55%`, `CA_4=80%`, `TX_3=115%`, `CA_2/WI_2=155%`, `CA_3/TX_2/WI_3=160%`), ngưỡng an toàn (`100%`), sức chứa (`>= 200%`), cước biến đổi nội bang (`1.0–2.5 USD/đv`), liên bang (`3.6–5.55 USD/đv`), **phí mở chuyến xe cố định $F_{ij}$ (`180 USD` nội bang / `400 USD` liên bang — bài toán NP-hard liên kết đa SKU)**, phạt thiếu hàng (`10 USD/đv`) và tồn dư (`0.5 USD/đv`) được công bố minh bạch trong `docs/assumptions.md`.
+- **Giả định MVP:** Điều chuyển thực hiện ngay đầu kỳ trước ngày thứ nhất của chu kỳ 7 ngày (**lead time = 0**).
         """
     )
 
@@ -239,8 +239,8 @@ c3.metric(
     None if (fr_delta is None or selected_method == "No Transfer") else f"{fr_delta:+.2f}%",
 )
 c4.metric(
-    "Tổng hàng điều chuyển & Khả thi",
-    f"{m_sel['total_units_moved']} đv",
+    "Hàng chuyển / Số chuyến xe",
+    f"{m_sel['total_units_moved']} đv ({m_sel['active_routes']} chuyến)",
     "Khả thi 100%" if sim_chosen["feasible"] else "KHÔNG KHẢ THI",
 )
 
